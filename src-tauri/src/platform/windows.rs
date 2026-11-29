@@ -385,7 +385,7 @@ pub fn install(
     run_installer(path, &arguments)
 }
 
-pub fn launch(installed: &Installed) -> Result<u32, String> {
+pub fn launch(_: AppId, installed: &Installed) -> Result<u32, String> {
     Command::new(&installed.path)
         .current_dir(working_directory(&installed.path))
         .spawn()

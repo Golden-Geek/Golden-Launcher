@@ -6,10 +6,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::catalog::{AppId, PRODUCTS};
 
-const GITHUB: &str = "https://api.github.com/repos/Golden-Geek/Chataigne2/releases";
-const GITHUB_DOWNLOADS: &str = "/Golden-Geek/Chataigne2/releases/download/";
-const SNORING_PONY_GITHUB: &str = "https://api.github.com/repos/boherm/SnoringPony/releases";
-const SNORING_PONY_DOWNLOADS: &str = "/boherm/SnoringPony/releases/download/";
 const METADATA_LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -89,7 +85,9 @@ pub enum PackageKind {
     Nsis,
     Pkg,
     Dmg,
+    MacZip,
     AppImage,
+    Deb,
 }
 
 impl PackageKind {
@@ -98,7 +96,9 @@ impl PackageKind {
             Self::Inno | Self::Nsis => "exe",
             Self::Pkg => "pkg",
             Self::Dmg => "dmg",
+            Self::MacZip => "zip",
             Self::AppImage => "AppImage",
+            Self::Deb => "deb",
         }
     }
 
@@ -107,7 +107,9 @@ impl PackageKind {
             Self::Inno | Self::Nsis => bytes.starts_with(b"MZ"),
             Self::Pkg => bytes.starts_with(b"xar!"),
             Self::Dmg => bytes.len() >= 16 && !bytes.trim_ascii_start().starts_with(b"<"),
+            Self::MacZip => bytes.starts_with(b"PK\x03\x04"),
             Self::AppImage => appimage_header(bytes, target),
+            Self::Deb => bytes.starts_with(b"!<arch>\ndebian-binary"),
         }
     }
 }
@@ -158,6 +160,14 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    pub fn has_unapproved_packages(&self, id: AppId) -> bool {
+        self.candidates
+            .iter()
+            .chain(self.stable.as_ref())
+            .chain(self.beta.as_ref())
+            .any(|release| check_package_source(id, &release.package).is_err())
+    }
+
     pub fn for_channel(&self, channel: Channel) -> Option<&Release> {
         match channel {
             Channel::Stable => self.stable.as_ref(),
@@ -240,6 +250,15 @@ fn publisher(id: AppId) -> Option<Publisher> {
     })
 }
 
+fn github_repo(id: AppId) -> Option<&'static str> {
+    match id {
+        AppId::Chataigne2 => Some("Golden-Geek/Chataigne2"),
+        AppId::MapGyver2 => Some("Golden-Geek/MapGyver2"),
+        AppId::SnoringPony => Some("boherm/SnoringPony"),
+        _ => None,
+    }
+}
+
 fn allowed_url(url: &Url, hosts: &[&str]) -> bool {
     url.scheme() == "https"
         && url.port().is_none()
@@ -291,13 +310,14 @@ pub fn check_package_source(id: AppId, package: &Package) -> Result<Url, String>
         Some(source) => {
             allowed_url(&url, PUBLISHER_HOSTS) && url.as_str().starts_with(source.directory)
         }
-        None => {
-            let directory = match id {
-                AppId::SnoringPony => SNORING_PONY_DOWNLOADS,
-                _ => GITHUB_DOWNLOADS,
-            };
-            allowed_url(&url, &["github.com"]) && url.path().starts_with(directory)
-        }
+        None => github_repo(id).is_some_and(|repo| {
+            allowed_url(&url, &["github.com"])
+                && url
+                    .path()
+                    .strip_prefix('/')
+                    .and_then(|path| path.strip_prefix(repo))
+                    .is_some_and(|path| path.starts_with("/releases/download/"))
+        }),
     };
     if !approved || url.query().is_some() || url.fragment().is_some() {
         return Err("The package is outside its approved publisher download directory.".into());
@@ -473,6 +493,20 @@ fn snoring_pony_kind(filename: &str, tag: &str, target: Target) -> Option<Packag
     (filename == format!("{}-{tag}.{}", target.legacy_suffix(), kind.extension())).then_some(kind)
 }
 
+fn mapgyver_kind(filename: &str, tag: &str, target: Target) -> Option<PackageKind> {
+    let (suffix, kind) = match target {
+        Target::WinX64 => ("windows-x64-setup.exe", PackageKind::Nsis),
+        Target::WinArm64 => ("windows-arm64-setup.exe", PackageKind::Nsis),
+        Target::MacIntel => ("macos-x86_64.zip", PackageKind::MacZip),
+        Target::MacSilicon => ("macos-arm64.zip", PackageKind::MacZip),
+        Target::LinuxX64 => ("ubuntu-24.04-amd64.deb", PackageKind::Deb),
+        Target::LinuxArm64 => ("debian-13-arm64.deb", PackageKind::Deb),
+        Target::LinuxArmhf => ("debian-13-armhf.deb", PackageKind::Deb),
+        Target::Unsupported => return None,
+    };
+    (filename == format!("MapGyver2-{tag}-{suffix}")).then_some(kind)
+}
+
 fn github_candidates(feed: &[GithubRelease], id: AppId, target: Target) -> (bool, Vec<Release>) {
     let (published, mut candidates) = github_target_candidates(feed, id, target);
     if target == Target::WinArm64 {
@@ -490,7 +524,7 @@ fn github_target_candidates(
     let mut published = false;
     let mut candidates = Vec::new();
     for build in feed.iter().filter(|build| !build.draft) {
-        // Shared releases can use independent product versions in their tags.
+        // Accept product-prefixed tags as well as bare version tags.
         let product_tag = v2_stem(id, &build.tag_name).map(|tag| tag.replace('_', "-"));
         let tag = product_tag.as_deref().unwrap_or(&build.tag_name);
         let parsed = version(tag).filter(|parsed| *parsed != Version::new(0, 0, 0));
@@ -513,6 +547,9 @@ fn github_target_candidates(
             };
             let kind = if snoring_pony {
                 snoring_pony_kind(&filename, tag, target)
+            } else if id == AppId::MapGyver2 {
+                mapgyver_kind(&asset.name, tag, target)
+                    .or_else(|| github_kind(&filename, parsed, target))
             } else {
                 github_kind(&filename, parsed, target)
             };
@@ -733,29 +770,27 @@ pub fn chataigne_smoke_release(version: &str, target: Target) -> Release {
     }
 }
 
-async fn refresh_github(
-    client: &Client,
-    target: Target,
-    url: &str,
-    apps: &[AppId],
-) -> Vec<(AppId, Result<Resolved, String>)> {
-    let feed = github(client, url).await;
-    futures_util::future::join_all(apps.iter().map(|&id| {
-        let feed = &feed;
-        async move {
-            let result = match feed {
-                Ok(feed) => {
-                    let (published, candidates) = github_candidates(feed, id, target);
-                    resolve(published, candidates, |package| async move {
-                        probe(client, id, &package, target).await
-                    })
-                    .await
-                }
-                Err(error) => Err(error.clone()),
-            };
-            (id, result)
-        }
-    }))
+async fn refresh_app(client: &Client, id: AppId, target: Target) -> Result<Resolved, String> {
+    let (published, candidates) = if let Some(source) = publisher(id) {
+        legacy_candidates(json(client, source.feed).await?, source, target)
+    } else if let Some(repo) = github_repo(id) {
+        let url = format!("https://api.github.com/repos/{repo}/releases");
+        github_candidates(&github(client, &url).await?, id, target)
+    } else {
+        return Err("No publisher release feed is configured.".into());
+    };
+    #[cfg(target_os = "linux")]
+    let candidates = if id == AppId::MapGyver2 && !crate::platform::can_install_deb(target) {
+        candidates
+            .into_iter()
+            .filter(|release| release.package.kind != PackageKind::Deb)
+            .collect()
+    } else {
+        candidates
+    };
+    resolve(published, candidates, |package| async move {
+        probe(client, id, &package, target).await
+    })
     .await
 }
 
@@ -763,40 +798,12 @@ pub async fn refresh_all(
     client: &Client,
     target: Target,
 ) -> Vec<(AppId, Result<Resolved, String>)> {
-    let legacy = async {
-        futures_util::future::join_all(PRODUCTS.iter().filter_map(|product| {
-            let source = publisher(product.id)?;
-            Some(async move {
-                let id = product.id;
-                let result = match json(client, source.feed).await {
-                    Ok(feed) => {
-                        let (published, candidates) = legacy_candidates(feed, source, target);
-                        resolve(published, candidates, |package| async move {
-                            probe(client, id, &package, target).await
-                        })
-                        .await
-                    }
-                    Err(error) => Err(error),
-                };
-                (id, result)
-            })
-        }))
-        .await
-    };
-    let (mut legacy, modern, snoring_pony) = futures_util::future::join3(
-        legacy,
-        refresh_github(
-            client,
-            target,
-            GITHUB,
-            &[AppId::Chataigne2, AppId::MapGyver2],
-        ),
-        refresh_github(client, target, SNORING_PONY_GITHUB, &[AppId::SnoringPony]),
+    futures_util::future::join_all(
+        PRODUCTS.iter().map(|product| async move {
+            (product.id, refresh_app(client, product.id, target).await)
+        }),
     )
-    .await;
-    legacy.extend(modern);
-    legacy.extend(snoring_pony);
-    legacy
+    .await
 }
 
 #[cfg(test)]
@@ -952,6 +959,66 @@ mod tests {
     }
 
     #[test]
+    fn mapgyver2_matches_standalone_beta_assets_and_rejects_the_old_repo() {
+        let id = AppId::MapGyver2;
+        let tag = "1.0.0b5";
+        let packages = [
+            ("windows-x64-setup.exe", Target::WinX64, PackageKind::Nsis),
+            (
+                "windows-arm64-setup.exe",
+                Target::WinArm64,
+                PackageKind::Nsis,
+            ),
+            ("macos-x86_64.zip", Target::MacIntel, PackageKind::MacZip),
+            ("macos-arm64.zip", Target::MacSilicon, PackageKind::MacZip),
+            ("ubuntu-24.04-amd64.deb", Target::LinuxX64, PackageKind::Deb),
+            ("debian-13-arm64.deb", Target::LinuxArm64, PackageKind::Deb),
+            ("debian-13-armhf.deb", Target::LinuxArmhf, PackageKind::Deb),
+        ];
+        let asset = |name: String| GithubAsset {
+            browser_download_url: format!(
+                "https://github.com/Golden-Geek/MapGyver2/releases/download/{tag}/{name}"
+            ),
+            name,
+            state: "uploaded".into(),
+            digest: None,
+            size: 500,
+        };
+        let mut assets: Vec<_> = packages
+            .iter()
+            .map(|(suffix, _, _)| asset(format!("MapGyver2-{tag}-{suffix}")))
+            .collect();
+        assets.push(asset("MapGyver2-1.0.0b4-windows-x64-setup.exe".into()));
+        assets.push(asset(format!("MapGyver2-{tag}-ffmpeg-source.tar.gz")));
+        let feed = [GithubRelease {
+            tag_name: tag.into(),
+            body: Some("Release notes".into()),
+            draft: false,
+            prerelease: true,
+            assets,
+        }];
+        for (suffix, target, kind) in packages {
+            let (published, builds) = github_candidates(&feed, id, target);
+            assert!(published);
+            assert_eq!(builds.len(), if target == Target::WinArm64 { 2 } else { 1 });
+            let build = &builds[0];
+            assert!(build.beta);
+            assert_eq!(build.version, "1.0.0-beta.5");
+            assert_eq!(build.notes, ["Release notes"]);
+            assert_eq!(build.package.kind, kind);
+            assert!(build.package.url.ends_with(suffix));
+            assert!(check_package_source(id, &build.package).is_ok());
+            assert!(check_package_source(AppId::Chataigne2, &build.package).is_err());
+
+            let mut old_package = build.package.clone();
+            old_package.url = old_package.url.replace("/MapGyver2/", "/Chataigne2/");
+            assert!(check_package_source(id, &old_package).is_err());
+        }
+        assert_eq!(github_repo(id), Some("Golden-Geek/MapGyver2"));
+        assert!(!github_candidates(&[], id, Target::WinX64).0);
+    }
+
+    #[test]
     fn snoring_pony_matches_published_packages_and_recognizes_beta_tags() {
         let id = AppId::SnoringPony;
         let tag = "1.0.0b19";
@@ -965,7 +1032,7 @@ mod tests {
             let name = format!("SnoringPony-{platform}-{tag}.{}", kind.extension());
             GithubAsset {
                 browser_download_url: format!(
-                    "https://github.com{SNORING_PONY_DOWNLOADS}{tag}/{name}"
+                    "https://github.com/boherm/SnoringPony/releases/download/{tag}/{name}"
                 ),
                 name,
                 state: "uploaded".into(),

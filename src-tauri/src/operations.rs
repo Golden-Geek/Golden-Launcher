@@ -316,7 +316,7 @@ pub async fn launch(app: AppHandle, id: AppId, key: Option<String>) -> Result<()
             .into_iter()
             .find(|installed| key.as_deref().is_none_or(|key| installed.key() == key))
             .ok_or("The installation could not be verified. Refresh the library.")?;
-        platform::launch(&installed).map(|_| ())
+        platform::launch(id, &installed).map(|_| ())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -733,7 +733,7 @@ mod tests {
             assert!(same_version(&versions[0].version, "1.10.5b14"));
             assert!(same_version(&versions[1].version, "1.10.4"));
             for installed in &versions {
-                let pid = platform::launch(installed).unwrap();
+                let pid = platform::launch(id, installed).unwrap();
                 let found = (0..20).any(|_| {
                     std::thread::sleep(Duration::from_millis(500));
                     chataigne_running(pid)

@@ -41,7 +41,9 @@ fn bundle(id: AppId, path: PathBuf) -> Option<(Installed, PathBuf)> {
     let info = plist::Value::from_file(path.join("Contents/Info.plist")).ok()?;
     let fields = info.as_dictionary()?;
     let value = |key| fields.get(key).and_then(plist::Value::as_string);
-    if !value("CFBundleIdentifier")?.eq_ignore_ascii_case(bundle_id(id)) {
+    let identifier = value("CFBundleIdentifier")?;
+    let display_name = value("CFBundleDisplayName").or_else(|| value("CFBundleName"));
+    if !matches_bundle(id, identifier, display_name) {
         return None;
     }
     let found = ["CFBundleShortVersionString", "CFBundleVersion"]
@@ -62,6 +64,18 @@ fn bundle(id: AppId, path: PathBuf) -> Option<(Installed, PathBuf)> {
         },
         binary,
     ))
+}
+
+fn matches_bundle(id: AppId, identifier: &str, display_name: Option<&str>) -> bool {
+    // MapGyver 2's ZIP uses the legacy bundle ID and identifies itself by name.
+    if identifier.eq_ignore_ascii_case(bundle_id(AppId::MapGyver)) {
+        return match id {
+            AppId::MapGyver => display_name == Some("MapGyver"),
+            AppId::MapGyver2 => display_name == Some("MapGyver 2"),
+            _ => false,
+        };
+    }
+    identifier.eq_ignore_ascii_case(bundle_id(id))
 }
 
 pub fn versions(id: AppId, _: &Path, _: Target) -> Vec<Installed> {
@@ -218,9 +232,6 @@ impl Drop for MountedImage {
 }
 
 fn install_dmg(id: AppId, image: &Path, release: &Release, target: Target) -> Result<(), String> {
-    let app_dir = user_applications().ok_or("Could not find the user's Applications directory.")?;
-    fs::create_dir_all(&app_dir)
-        .map_err(|error| format!("Could not create ~/Applications ({error})."))?;
     let volume = tempfile::tempdir().map_err(|error| error.to_string())?;
     run(
         Command::new("/usr/bin/hdiutil")
@@ -230,17 +241,36 @@ fn install_dmg(id: AppId, image: &Path, release: &Release, target: Target) -> Re
         "Could not mount the disk image",
     )?;
     let mounted = MountedImage(volume.path().to_owned());
+    install_bundle(id, &mounted.0, release, target)
+}
+
+fn install_zip(id: AppId, archive: &Path, release: &Release, target: Target) -> Result<(), String> {
+    let extracted = tempfile::tempdir().map_err(|error| error.to_string())?;
+    run(
+        Command::new("/usr/bin/ditto")
+            .args(["-x", "-k"])
+            .arg(archive)
+            .arg(extracted.path()),
+        "Could not extract the macOS application archive",
+    )?;
+    install_bundle(id, extracted.path(), release, target)
+}
+
+fn install_bundle(id: AppId, root: &Path, release: &Release, target: Target) -> Result<(), String> {
+    let app_dir = user_applications().ok_or("Could not find the user's Applications directory.")?;
+    fs::create_dir_all(&app_dir)
+        .map_err(|error| format!("Could not create ~/Applications ({error})."))?;
     let expected = |path| {
         bundle(id, path).filter(|(app, executable)| {
             same_version(&app.version, &release.version)
                 && mach_supports(executable, target) == Some(true)
         })
     };
-    let (source, _) = fs::read_dir(&mounted.0).map_err(|error| error.to_string())?
+    let (source, _) = fs::read_dir(root).map_err(|error| error.to_string())?
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .find_map(|entry| expected(entry.path()))
-        .ok_or("The disk image has no bundle matching the published identity, architecture, and version.")?;
+        .ok_or("The download has no app bundle matching the published identity, architecture, and version.")?;
     let filename = format!("{}.app", id.executable());
     let stage = tempfile::tempdir_in(&app_dir).map_err(|error| error.to_string())?;
     let staged = stage.path().join(&filename);
@@ -295,6 +325,7 @@ pub fn install(
     quarantine(path)?;
     match release.package.kind {
         PackageKind::Dmg => install_dmg(id, path, release, target)?,
+        PackageKind::MacZip => install_zip(id, path, release, target)?,
         PackageKind::Pkg => {
             validate_pkg(id, path, release, target)?;
             run(
@@ -304,14 +335,17 @@ pub fn install(
                 "Could not open macOS Installer",
             )?;
         }
-        _ => return Err("This target requires a macOS package or disk image.".into()),
+        _ => {
+            return Err("This target requires a macOS package, disk image, or app archive.".into());
+        }
     }
     Ok(InstallResult::Finished)
 }
 
-pub fn launch(installed: &Installed) -> Result<(), String> {
+pub fn launch(id: AppId, installed: &Installed) -> Result<(), String> {
     let mut command = Command::new("/usr/bin/open");
-    if installed.origin == Origin::RetainedCopy {
+    if matches!(id, AppId::MapGyver | AppId::MapGyver2) || installed.origin == Origin::RetainedCopy
+    {
         command.arg("-n");
     }
     run(
@@ -468,8 +502,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mapgyver_versions_use_distinct_bundle_ids_and_destinations() {
-        assert_ne!(bundle_id(AppId::MapGyver), bundle_id(AppId::MapGyver2));
+    fn mapgyver_versions_use_distinct_names_and_destinations() {
+        let shared = bundle_id(AppId::MapGyver);
+        assert!(matches_bundle(AppId::MapGyver, shared, Some("MapGyver")));
+        assert!(!matches_bundle(AppId::MapGyver2, shared, Some("MapGyver")));
+        assert!(matches_bundle(AppId::MapGyver2, shared, Some("MapGyver 2")));
+        assert!(!matches_bundle(AppId::MapGyver, shared, Some("MapGyver 2")));
         assert_ne!(AppId::MapGyver.executable(), AppId::MapGyver2.executable());
     }
 

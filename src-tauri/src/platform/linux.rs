@@ -15,7 +15,118 @@ use crate::{
     state::write_json,
 };
 
-use super::{InstallResult, Installed, Origin, working_directory};
+use super::{InstallResult, Installed, Origin, same_version, working_directory};
+
+const MAPGYVER_DEB: &str = "map-gyver-2";
+const MAPGYVER_BINARY: &str = "/usr/bin/mapgyver2";
+
+pub fn can_install_deb(target: Target) -> bool {
+    fs::read_to_string("/etc/os-release")
+        .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
+        .is_ok_and(|metadata| supports_deb(&metadata, target))
+}
+
+fn supports_deb(metadata: &str, target: Target) -> bool {
+    let field = |key| {
+        metadata
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.trim_matches(['"', '\'']))
+    };
+    matches!(
+        (target, field("ID"), field("VERSION_ID")),
+        (Target::LinuxX64, Some("ubuntu"), Some("24.04"))
+            | (
+                Target::LinuxArm64 | Target::LinuxArmhf,
+                Some("debian" | "raspbian"),
+                Some("13")
+            )
+    )
+}
+
+fn installed_deb() -> Option<Installed> {
+    let path = PathBuf::from(MAPGYVER_BINARY);
+    if !path
+        .metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    {
+        return None;
+    }
+    let output = Command::new("/usr/bin/dpkg-query")
+        .args([
+            "--show",
+            "--showformat=${db:Status-Status}\n${Version}",
+            MAPGYVER_DEB,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let (status, found) = std::str::from_utf8(&output.stdout).ok()?.split_once('\n')?;
+    (status == "installed" && version(found).is_some()).then(|| Installed {
+        version: found.into(),
+        can_uninstall: true,
+        path,
+        origin: Origin::Native,
+    })
+}
+
+fn apt(subcommand: &str, options: &[&str], package: &Path) -> Result<InstallResult, String> {
+    let output = Command::new("/usr/bin/pkexec")
+        .args(["/usr/bin/apt-get", "-y", subcommand])
+        .args(options)
+        .arg("--")
+        .arg(package)
+        .output()
+        .map_err(|error| {
+            format!("Could not request administrator approval via pkexec ({error}).")
+        })?;
+    match output.status.code() {
+        Some(0) => Ok(InstallResult::Finished),
+        Some(126) => Ok(InstallResult::Cancelled),
+        _ => Err(format!(
+            "The Debian package manager exited with {}. {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+                .trim()
+                .chars()
+                .take(400)
+                .collect::<String>()
+        )),
+    }
+}
+
+fn install_deb(path: &Path, release: &Release, target: Target) -> Result<InstallResult, String> {
+    if !can_install_deb(target) {
+        return Err("The publisher has no Debian package for this distribution.".into());
+    }
+    let architecture = match target {
+        Target::LinuxX64 => "amd64",
+        Target::LinuxArm64 => "arm64",
+        Target::LinuxArmhf => "armhf",
+        _ => return Err("Unexpected Debian package target.".into()),
+    };
+    let output = Command::new("/usr/bin/dpkg-deb")
+        .arg("--field")
+        .arg(path)
+        .args(["Package", "Version", "Architecture"])
+        .output()
+        .map_err(|error| format!("Could not inspect the Debian package ({error})."))?;
+    let metadata = String::from_utf8_lossy(&output.stdout);
+    let field = |key: &str| metadata.lines().find_map(|line| line.strip_prefix(key));
+    if !output.status.success()
+        || field("Package: ") != Some(MAPGYVER_DEB)
+        || field("Architecture: ") != Some(architecture)
+        || !field("Version: ").is_some_and(|found| same_version(found, &release.version))
+    {
+        return Err(
+            "The Debian package does not match the expected app, architecture, and version.".into(),
+        );
+    }
+    apt("install", &["--no-remove", "--allow-downgrades"], path)
+}
 
 #[derive(Deserialize, Serialize)]
 struct Receipt {
@@ -102,6 +213,7 @@ pub fn versions(id: AppId, directory: &Path, target: Target) -> Vec<Installed> {
     receipts
         .into_iter()
         .filter_map(|receipt| verify_image(id, &root, receipt, target))
+        .chain((id == AppId::MapGyver2).then(installed_deb).flatten())
         .collect()
 }
 
@@ -117,6 +229,14 @@ pub fn uninstall(
     directory: &Path,
     installed: &Installed,
 ) -> Result<InstallResult, String> {
+    if id == AppId::MapGyver2 && installed.origin == Origin::Native {
+        if installed_deb().is_none_or(|current| current.key() != installed.key()) {
+            return Err(
+                "The installed Debian package changed. Refresh the library and try again.".into(),
+            );
+        }
+        return apt("remove", &[], Path::new(MAPGYVER_DEB));
+    }
     let root = app_dir(directory, id);
     let folder = working_directory(&installed.path);
     let receipt_path = folder.join("receipt.json");
@@ -148,8 +268,11 @@ pub fn install(
     release: &Release,
     digest: &str,
     _: bool,
-    _: Target,
+    target: Target,
 ) -> Result<InstallResult, String> {
+    if id == AppId::MapGyver2 && release.package.kind == PackageKind::Deb {
+        return install_deb(path, release, target);
+    }
     if release.package.kind != PackageKind::AppImage {
         return Err("This target requires an AppImage.".into());
     }
@@ -199,13 +322,13 @@ fn fuse_available() -> bool {
         && unsafe { libloading::Library::new("libfuse.so.2") }.is_ok()
 }
 
-pub fn launch(installed: &Installed) -> Result<u32, String> {
+pub fn launch(_: AppId, installed: &Installed) -> Result<u32, String> {
     let path = &installed.path;
-    if fuse_available() {
+    if installed.origin == Origin::Native || fuse_available() {
         let mut child = Command::new(path)
             .current_dir(working_directory(path))
             .spawn()
-            .map_err(|error| format!("Could not open the AppImage ({error})."))?;
+            .map_err(|error| format!("Could not open the installed app ({error})."))?;
         let pid = child.id();
         std::thread::spawn(move || {
             let _ = child.wait();
@@ -243,6 +366,22 @@ pub fn launch(installed: &Installed) -> Result<u32, String> {
 mod tests {
     use super::*;
     use crate::releases::Package;
+
+    #[test]
+    fn mapgyver_debs_match_the_publisher_distributions() {
+        let ubuntu = "ID=ubuntu\nVERSION_ID=\"24.04\"\n";
+        let pi = "ID=raspbian\nVERSION_ID=13\n";
+        let debian = "ID=debian\nVERSION_ID=\"13\"\n";
+        assert!(supports_deb(ubuntu, Target::LinuxX64));
+        assert!(supports_deb(pi, Target::LinuxArmhf));
+        assert!(supports_deb(debian, Target::LinuxArm64));
+        assert!(!supports_deb(debian, Target::LinuxX64));
+        assert!(!supports_deb(ubuntu, Target::LinuxArm64));
+        assert!(!supports_deb(
+            "ID=debian\nVERSION_ID=12\n",
+            Target::LinuxArmhf
+        ));
+    }
 
     #[test]
     fn failed_managed_update_retains_verified_version() {

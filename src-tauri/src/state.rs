@@ -17,7 +17,7 @@ use crate::{
     catalog::{AppId, PRODUCTS},
     operations::Operations,
     platform::{self, Installed, Origin, same_version},
-    releases::{self, Channel, Release, Resolved, Target},
+    releases::{self, Channel, PackageKind, Release, Resolved, Target},
 };
 
 #[derive(Default, Deserialize, Serialize)]
@@ -53,6 +53,13 @@ impl Library {
         if saved.target != format!("{target:?}") {
             saved.releases.clear();
             saved.target = format!("{target:?}");
+        }
+        if saved
+            .releases
+            .get(&AppId::MapGyver2)
+            .is_some_and(|cached| cached.has_unapproved_packages(AppId::MapGyver2))
+        {
+            saved.releases.remove(&AppId::MapGyver2);
         }
         let library = Self {
             directory,
@@ -201,10 +208,12 @@ pub(crate) fn install_action(release: &Release, installed: &[Installed]) -> Inst
     {
         return InstallAction::Installed;
     }
-    let Some(current) = installed
-        .iter()
-        .find(|app| app.origin != Origin::RetainedCopy)
-    else {
+    let origin = if release.package.kind == PackageKind::AppImage {
+        Origin::AppImage
+    } else {
+        Origin::Native
+    };
+    let Some(current) = installed.iter().find(|app| app.origin == origin) else {
         return InstallAction::Alongside;
     };
     if releases::newer(&release.version, &current.version) {
@@ -440,6 +449,18 @@ mod tests {
         assert_eq!(
             install_action(&beta, std::slice::from_ref(&installed)),
             InstallAction::Installed
+        );
+        let newer_native = Installed {
+            origin: Origin::Native,
+            version: "1.10.5b12".into(),
+            ..installed.clone()
+        };
+        assert_eq!(
+            install_action(&stable, &[installed.clone(), newer_native.clone()]),
+            InstallAction::Replace {
+                key: newer_native.key(),
+                version: newer_native.version,
+            }
         );
         installed.version = stable.version.clone();
         assert_eq!(install_action(&beta, &[installed]), InstallAction::Update);

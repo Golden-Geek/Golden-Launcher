@@ -41,6 +41,6 @@ To release Golden Launcher, set the same version in `package.json`, `package-loc
 
 ### Publishing Chataigne 2 and MapGyver 2
 
-The launcher reads public releases from [Golden-Geek/Chataigne2](https://github.com/Golden-Geek/Chataigne2/releases). Use a versioned tag such as `v2.0.0-beta.1` and include the product, matching version, and target in each asset name. For example, `Chataigne2_2.0.0-beta.1_x64-setup.exe` is a Windows asset and `MapGyver2_2.0.0-beta.1_aarch64.dmg` is an Apple Silicon asset. A release may include assets for both apps.
+Chataigne 2 uses [Golden-Geek/Chataigne2 releases](https://github.com/Golden-Geek/Chataigne2/releases). Use a versioned tag such as `v2.0.0-beta.1` and include the matching version and target in each Tauri asset name, for example `Chataigne2_2.0.0-beta.1_x64-setup.exe`.
 
-For MapGyver 2 on macOS, the disk image must contain a bundle with identifier `com.goldengeek.mapgyver2`, which the launcher installs as `~/Applications/MapGyver2.app`. On Windows the setup executable must identify itself as MapGyver 2. The launcher gives it a separate installation directory.
+MapGyver 2 uses [Golden-Geek/MapGyver2 releases](https://github.com/Golden-Geek/MapGyver2/releases). Its beta workflow publishes packages named `MapGyver2-<tag>-<target>.<ext>`, such as `MapGyver2-1.0.0b5-windows-x64-setup.exe`. The launcher installs the macOS ZIP bundle at `~/Applications/MapGyver2.app` and uses a dedicated installation directory on Windows. Linux uses the publisher's Debian packages for Ubuntu 24.04 x64 and Debian 13 ARM64 or armhf. Installing and removing these packages uses APT with administrator approval through `pkexec`.
