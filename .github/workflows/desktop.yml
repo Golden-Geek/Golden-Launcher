@@ -97,6 +97,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            export PATH="$GITHUB_WORKSPACE/.github/scripts/macos:$PATH"
+          fi
           release_config=()
           if [ "$GOLDEN_RELEASE" = true ]; then
             release_config=(--config src-tauri/tauri.release.conf.json)
