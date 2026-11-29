@@ -1,0 +1,25 @@
+#!/bin/bash
+
+set -e
+
+if [[ $# != 2 || $1 != detach || $2 != /dev/disk[0-9]* ]]; then
+  exec /usr/bin/hdiutil "$@"
+fi
+
+# Tauri has finished writing its temporary image by the time it detaches it.
+# Give processes holding the volume time to release it before forcing a detach.
+for delay in 2 5 10; do
+  if /usr/bin/hdiutil "$@"; then
+    exit 0
+  else
+    status=$?
+  fi
+  if [[ $status != 16 ]]; then
+    exit "$status"
+  fi
+  sleep "$delay"
+done
+
+echo 'The temporary DMG is still busy. Syncing and forcing its detach.' >&2
+sync
+exec /usr/bin/hdiutil detach -force "$2"
