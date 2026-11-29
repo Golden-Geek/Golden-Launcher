@@ -401,7 +401,7 @@ pub(crate) fn check_disposable_launch(
     if running_process(&executable)?.is_some() {
         return Err("Chataigne was running before the launch check.".into());
     }
-    launch(installed)?;
+    launch(id, installed)?;
     let pid = (0..40)
         .find_map(|_| {
             sleep(Duration::from_millis(250));
