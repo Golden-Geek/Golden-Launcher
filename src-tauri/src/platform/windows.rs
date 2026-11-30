@@ -33,11 +33,12 @@ use super::{InstallResult, Installed, Origin, newest, same_version, working_dire
 const IMAGE_FILE_MACHINE_ARM64: u16 = 0xaa64;
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 const INNO_QUIET_ARGS: &str = "/VERYSILENT /SP- /NORESTART /RESTARTEXITCODE=3010";
+const MAPGYVER2_INSTALL_NAME: &str = "MapGyver 2";
 
 fn names(id: AppId) -> &'static [&'static str] {
     match id {
         AppId::Chataigne2 => &["Chataigne2", "Chataigne 2"],
-        AppId::MapGyver2 => &["MapGyver2", "MapGyver 2"],
+        AppId::MapGyver2 => &["MapGyver2", MAPGYVER2_INSTALL_NAME],
         AppId::Lgml => &["LGML", "Le Grand Mechant Loop"],
         AppId::Chataigne => &["Chataigne"],
         AppId::MapGyver => &["MapGyver"],
@@ -340,6 +341,46 @@ fn installer_exit(code: u32) -> Result<InstallResult, String> {
     }
 }
 
+fn mapgyver2_destination(root: &Path, installed: Option<&Installed>) -> Result<PathBuf, String> {
+    let installed_directory = installed.map(|app| working_directory(&app.path));
+    // The publisher's installer uses the product name. MapGyver2 is also used for app data.
+    let destination = installed_directory
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| root.join(MAPGYVER2_INSTALL_NAME));
+    let blocked = || {
+        format!(
+            "MapGyver 2 needs its own unused or verified installation directory. Check {}.",
+            destination.display()
+        )
+    };
+    let metadata = match destination.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && installed.is_none() => {
+            return Ok(destination);
+        }
+        Err(error) => return Err(format!("{} ({error})", blocked())),
+    };
+    if !metadata.is_dir() || metadata.file_attributes() & 0x400 != 0 {
+        return Err(blocked());
+    }
+    let legacy_exe = destination.join(format!("{}.exe", AppId::MapGyver.executable()));
+    if legacy_exe
+        .try_exists()
+        .map_err(|error| format!("{} ({error})", blocked()))?
+    {
+        return Err(blocked());
+    }
+    if installed.is_none()
+        && fs::read_dir(&destination)
+            .map_err(|error| format!("{} ({error})", blocked()))?
+            .next()
+            .is_some()
+    {
+        return Err(blocked());
+    }
+    Ok(destination)
+}
+
 pub fn install(
     id: AppId,
     directory: &Path,
@@ -362,20 +403,8 @@ pub fn install(
         let root = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .ok_or("Could not find the local app directory.")?;
-        let destination = root.join("MapGyver2");
-        if destination.exists() {
-            let current = detect(id, directory, target);
-            if current.as_ref().and_then(|app| app.path.parent()) != Some(destination.as_path())
-                || fs::symlink_metadata(&destination).is_ok_and(|metadata| {
-                    use std::os::windows::fs::MetadataExt;
-                    metadata.file_attributes() & 0x400 != 0
-                })
-            {
-                return Err(
-                    "MapGyver 2 needs its own unused or verified installation directory.".into(),
-                );
-            }
-        }
+        let current = detect(id, directory, target);
+        let destination = mapgyver2_destination(&root, current.as_ref())?;
         if graphical {
             arguments.push("/P");
         }
@@ -463,6 +492,53 @@ pub(crate) fn install_on_disposable_runner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapgyver2_installs_in_the_publisher_directory_beside_its_data() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("MapGyver2").join("web")).unwrap();
+        let destination = root.path().join("MapGyver 2");
+
+        assert_eq!(
+            mapgyver2_destination(root.path(), None),
+            Ok(destination.clone())
+        );
+        fs::create_dir(&destination).unwrap();
+        assert_eq!(
+            mapgyver2_destination(root.path(), None),
+            Ok(destination.clone())
+        );
+        fs::write(destination.join("unknown.txt"), b"existing files").unwrap();
+        let error = mapgyver2_destination(root.path(), None).unwrap_err();
+        assert!(error.contains(&destination.display().to_string()));
+    }
+
+    #[test]
+    fn mapgyver2_updates_a_verified_installation_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["MapGyver 2", "MapGyver2", "Custom install"] {
+            let destination = root.path().join(folder);
+            fs::create_dir(&destination).unwrap();
+            let installed = Installed {
+                path: destination.join("MapGyver2.exe"),
+                version: "1.0.0-beta.5".into(),
+                can_uninstall: true,
+                origin: Origin::Native,
+            };
+            fs::write(&installed.path, b"already verified by detection").unwrap();
+
+            assert_eq!(
+                mapgyver2_destination(root.path(), Some(&installed)),
+                Ok(destination.clone())
+            );
+            fs::write(
+                destination.join("MapGyver.exe"),
+                b"first-generation executable",
+            )
+            .unwrap();
+            assert!(mapgyver2_destination(root.path(), Some(&installed)).is_err());
+        }
+    }
 
     #[test]
     fn recognizes_native_windows_outcomes() {
