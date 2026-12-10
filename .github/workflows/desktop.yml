@@ -310,14 +310,14 @@ jobs:
         with:
           pattern: golden-launcher-*
           path: packages
-      - name: Verify signatures and create the update manifest
+      - name: Verify signatures and prepare the update manifest and download table
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends minisign
-          python3 .github/scripts/prepare-release.py "$GITHUB_REF_NAME" packages release-assets
+          python3 .github/scripts/prepare-release.py "$GITHUB_REF_NAME" packages release-assets release-notes.md
       - name: Upload a draft GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --draft \
-            --title "Golden Launcher $GITHUB_REF_NAME" --notes-from-tag
+            --title "Golden Launcher $GITHUB_REF_NAME" --notes-file release-notes.md

@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import AppCard from './AppCard.svelte';
   import AppOrbit from './AppOrbit.svelte';
+  import LauncherHeader from './LauncherHeader.svelte';
   import { launcher, selfUpdater, type AppId, type CardOutcome, type Channel, type InstalledVersion, type InstallProgress, type LauncherApp, type Release } from './api';
   import './styles.css';
 
@@ -198,60 +199,63 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<main class="workspace" aria-label="Golden Launcher">
-  {#if error || failedCount || launcherVersion}
-    <div class="notices">
-      {#if error || failedCount}
-        <div class="banner notice-actions" class:banner-error={!!error}>
-          {#if error}
-            <p role="alert">{error}</p>
-          {:else}
-            <p role="status">
-              Release data could not be refreshed for {failedCount} {failedCount === 1 ? 'app' : 'apps'}.
-              {#if staleCount} Showing cached releases where available.{/if}
-            </p>
-          {/if}
-          <button class="button" disabled={isRefreshing || isLoading} onclick={refreshAll}>
-            {isRefreshing ? 'Checking…' : 'Retry'}
-          </button>
-        </div>
-      {/if}
-      {#if launcherVersion}
-        <div class="banner notice-actions">
-          <div>
-            <p role="status">Golden Launcher {launcherVersion} is ready to install.</p>
-            {#if launcherUpdateError}<p role="alert">Launcher update failed. {launcherUpdateError}</p>{/if}
+<div class="workspace">
+  <LauncherHeader />
+  <main class="workspace-content" aria-label="Golden Launcher">
+    {#if error || failedCount || launcherVersion}
+      <div class="notices">
+        {#if error || failedCount}
+          <div class="banner notice-actions" class:banner-error={!!error}>
+            {#if error}
+              <p role="alert">{error}</p>
+            {:else}
+              <p role="status">
+                Release data could not be refreshed for {failedCount} {failedCount === 1 ? 'app' : 'apps'}.
+                {#if staleCount} Showing cached releases where available.{/if}
+              </p>
+            {/if}
+            <button class="button" disabled={isRefreshing || isLoading} onclick={refreshAll}>
+              {isRefreshing ? 'Checking…' : 'Retry'}
+            </button>
           </div>
-          <button class="button primary" disabled={launcherInstalling || !!operation} onclick={installLauncherUpdate}>
-            {launcherInstalling ? 'Installing…' : 'Install and restart'}
-          </button>
-        </div>
-      {/if}
-    </div>
-  {/if}
-
-  <AppOrbit {apps} selectedId={selected?.id} busyId={operation?.id} onSelect={selectApp}>
-    {#if isLoading}
-      <p class="hub-subtitle" role="status">Loading your library…</p>
-    {:else if selected}
-      {@const app = selected}
-      {#key app.id}
-        <AppCard
-          {app}
-          progress={operation?.id === app.id ? operation : undefined}
-          {canceling}
-          outcome={outcomes[app.id]}
-          installDisabled={!!operation || launcherInstalling}
-          openingVersion={opening[app.id]}
-          onInstall={(channel, release, graphical) => install(app, channel, release, graphical)}
-          onCancel={() => cancel(app.id)}
-          onOpen={(version) => open(app, version)}
-          onUninstall={(version) => manage(app, version, 'uninstall')}
-          onKeepCopy={(version) => manage(app, version, 'keepCopy')}
-        />
-      {/key}
-    {:else if !apps.length && !error}
-      <p class="hub-subtitle">The library could not be loaded.</p>
+        {/if}
+        {#if launcherVersion}
+          <div class="banner notice-actions">
+            <div>
+              <p role="status">Golden Launcher {launcherVersion} is ready to install.</p>
+              {#if launcherUpdateError}<p role="alert">Launcher update failed. {launcherUpdateError}</p>{/if}
+            </div>
+            <button class="button primary" disabled={launcherInstalling || !!operation} onclick={installLauncherUpdate}>
+              {launcherInstalling ? 'Installing…' : 'Install and restart'}
+            </button>
+          </div>
+        {/if}
+      </div>
     {/if}
-  </AppOrbit>
-</main>
+
+    <AppOrbit {apps} selectedId={selected?.id} busyId={operation?.id} onSelect={selectApp}>
+      {#if isLoading}
+        <p class="hub-subtitle" role="status">Loading your library…</p>
+      {:else if selected}
+        {@const app = selected}
+        {#key app.id}
+          <AppCard
+            {app}
+            progress={operation?.id === app.id ? operation : undefined}
+            {canceling}
+            outcome={outcomes[app.id]}
+            installDisabled={!!operation || launcherInstalling}
+            openingVersion={opening[app.id]}
+            onInstall={(channel, release, graphical) => install(app, channel, release, graphical)}
+            onCancel={() => cancel(app.id)}
+            onOpen={(version) => open(app, version)}
+            onUninstall={(version) => manage(app, version, 'uninstall')}
+            onKeepCopy={(version) => manage(app, version, 'keepCopy')}
+          />
+        {/key}
+      {:else if !apps.length && !error}
+        <p class="hub-subtitle">The library could not be loaded.</p>
+      {/if}
+    </AppOrbit>
+  </main>
+</div>

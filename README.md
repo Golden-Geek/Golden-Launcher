@@ -39,6 +39,8 @@ The Desktop packages workflow uploads Windows x64 and ARM64 NSIS, macOS Intel an
 
 To release Golden Launcher, set the same version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`. Push an annotated `vMAJOR.MINOR.PATCH` tag with the release notes. The Desktop packages workflow signs the packages with the repository's `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets, verifies the signatures, and stages the downloads and `latest.json` as a draft. Publish the draft as the latest GitHub release to make the updates available.
 
+Every release description starts with a **Download Golden Launcher** table organized by OS and architecture. The workflow builds it from the actual staged installers and puts the tag notes below it. Keep the table in the draft when publishing. The macOS links point to the DMGs, while the updater archives and `latest.json` stay in the assets list.
+
 ### Publishing Chataigne 2 and MapGyver 2
 
 Chataigne 2 uses [Golden-Geek/Chataigne2 releases](https://github.com/Golden-Geek/Chataigne2/releases). Use a versioned tag such as `v2.0.0-beta.1` and include the matching version and target in each Tauri asset name, for example `Chataigne2_2.0.0-beta.1_x64-setup.exe`.

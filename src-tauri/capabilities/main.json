@@ -2,5 +2,17 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": [
+    "core:app:allow-version",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://www.paypal.com/paypalme/benkuper" },
+        { "url": "https://www.patreon.com/benkuper" },
+        { "url": "https://github.com/sponsors/benkuper" }
+      ]
+    }
+  ]
 }

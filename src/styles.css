@@ -64,12 +64,18 @@ button:disabled, select:disabled { cursor: default; opacity: .56; }
 .workspace {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
   min-height: 100svh;
   overflow: clip;
   padding: 12px;
   background: radial-gradient(ellipse at center, #161616 0%, #090909 75%);
+}
+
+.workspace-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
 }
 
 .notices { display: grid; gap: 6px; width: min(100%, 780px); }
@@ -99,7 +105,7 @@ button:disabled, select:disabled { cursor: default; opacity: .56; }
 
 .orbit {
   position: relative;
-  width: min(100%, clamp(412px, calc(100svh - 24px), 780px));
+  width: min(100%, clamp(412px, calc(100svh - 94px), 780px));
   aspect-ratio: 1;
   container-type: inline-size;
   isolation: isolate;
